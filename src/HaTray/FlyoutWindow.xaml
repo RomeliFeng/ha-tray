@@ -37,7 +37,10 @@
         <StackPanel x:Name="Placeholder" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="300" Spacing="16">
             <ProgressRing x:Name="Loading" Width="28" Height="28" IsActive="False" />
             <TextBlock x:Name="PlaceholderText" TextWrapping="Wrap" TextAlignment="Center" />
-            <Button x:Name="PlaceholderButton" HorizontalAlignment="Center" Click="PlaceholderButton_Click" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                <Button x:Name="RetryButton" Click="RetryButton_Click" Visibility="Collapsed" />
+                <Button x:Name="PlaceholderButton" Click="PlaceholderButton_Click" />
+            </StackPanel>
         </StackPanel>
     </Grid>
 </Window>

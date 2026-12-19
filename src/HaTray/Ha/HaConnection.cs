@@ -21,13 +21,19 @@ internal enum ConnectionStatus
 internal sealed class HaConnection : IAsyncDisposable
 {
     private static readonly TimeSpan[] Backoff = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(10);
 
     private readonly Uri _wsUri;
     private readonly string _token;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly SemaphoreSlim _retryWake = new(0, 1);
     private ClientWebSocket? _ws;
+    private volatile bool _resetBackoff;
     private int _nextId;
     private Task? _loop;
 
@@ -57,6 +63,25 @@ internal sealed class HaConnection : IAsyncDisposable
 
     public void Start() => _loop = Task.Run(() => RunAsync(_cts.Token));
 
+    /// <summary>打断当前重连退避，立即重试。</summary>
+    public void Reconnect()
+    {
+        _resetBackoff = true;
+        if (_retryWake.CurrentCount == 0)
+        {
+            try
+            {
+                _retryWake.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
     /// <summary>只连一次、认证一次就断开，给设置窗口的「保存」检查地址和令牌用。返回 null 表示成功，否则是给人看的错误。</summary>
     public static async Task<string?> TestAsync(Uri baseUri, string token)
     {
@@ -79,7 +104,7 @@ internal sealed class HaConnection : IAsyncDisposable
         }
     }
 
-    public async Task<JsonElement> SendCommandAsync(JsonObject command, CancellationToken ct = default)
+    public async Task<JsonElement> SendCommandAsync(JsonObject command, CancellationToken ct = default, TimeSpan? commandTimeout = null)
     {
         var ws = _ws ?? throw new InvalidOperationException("Not connected");
         var id = command["id"] is JsonValue given ? given.GetValue<int>() : NextId();
@@ -89,8 +114,9 @@ internal sealed class HaConnection : IAsyncDisposable
         try
         {
             await SendAsync(ws, command.ToJsonString(), ct).ConfigureAwait(false);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(commandTimeout ?? CommandTimeout);
             using var reg = timeout.Token.Register(() => tcs.TrySetException(new TimeoutException()));
+            using var cancelReg = ct.Register(() => tcs.TrySetCanceled(ct));
             return await tcs.Task.ConfigureAwait(false);
         }
         finally
@@ -122,13 +148,14 @@ internal sealed class HaConnection : IAsyncDisposable
             {
                 await _loop.ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception)
             {
             }
         }
 
         _cts.Dispose();
         _sendLock.Dispose();
+        _retryWake.Dispose();
     }
 
     private static async Task<bool> AuthenticateAsync(ClientWebSocket ws, string token, CancellationToken ct)
@@ -185,36 +212,70 @@ internal sealed class HaConnection : IAsyncDisposable
         var attempt = 0;
         while (!ct.IsCancellationRequested)
         {
+            if (_resetBackoff)
+            {
+                _resetBackoff = false;
+                attempt = 0;
+            }
+
             StatusChanged?.Invoke(ConnectionStatus.Connecting, null);
             string? error = null;
             using (var ws = new ClientWebSocket())
+            using (var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
+                ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
                 try
                 {
-                    await ws.ConnectAsync(_wsUri, ct).ConfigureAwait(false);
-                    if (!await AuthenticateAsync(ws, _token, ct).ConfigureAwait(false))
+                    using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                     {
-                        // 令牌错了重试也没用，停在这里等用户改设置。
-                        StatusChanged?.Invoke(ConnectionStatus.AuthFailed, null);
-                        return;
+                        connectCts.CancelAfter(ConnectTimeout);
+                        await ws.ConnectAsync(_wsUri, connectCts.Token).ConfigureAwait(false);
+                        if (!await AuthenticateAsync(ws, _token, connectCts.Token).ConfigureAwait(false))
+                        {
+                            // 令牌错了重试也没用，停在这里等用户改设置。
+                            StatusChanged?.Invoke(ConnectionStatus.AuthFailed, null);
+                            return;
+                        }
                     }
 
                     _ws = ws;
                     attempt = 0;
-                    var receive = ReceiveLoopAsync(ws, ct);
+                    var receive = ReceiveLoopAsync(ws, sessionCts.Token);
                     if (Connected is { } handler)
                     {
                         await handler(this).ConfigureAwait(false);
                     }
 
                     StatusChanged?.Invoke(ConnectionStatus.Connected, null);
-                    await receive.ConfigureAwait(false);
+                    var ping = PingLoopAsync(ws, sessionCts.Token);
+                    var done = await Task.WhenAny(receive, ping).ConfigureAwait(false);
+                    await sessionCts.CancelAsync().ConfigureAwait(false);
+                    ws.Abort();
+                    try
+                    {
+                        await done.ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        var other = ReferenceEquals(done, receive) ? ping : receive;
+                        try
+                        {
+                            await other.ConfigureAwait(false);
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     return;
                 }
-                catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or JsonException or TimeoutException or InvalidOperationException)
+                catch (OperationCanceledException)
+                {
+                    error = L.T("连接超时", "Timed out");
+                }
+                catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or JsonException or TimeoutException or InvalidOperationException or HaCommandException)
                 {
                     error = ex.Message;
                 }
@@ -229,7 +290,29 @@ internal sealed class HaConnection : IAsyncDisposable
             }
 
             StatusChanged?.Invoke(ConnectionStatus.Disconnected, error);
-            await Task.Delay(Backoff[Math.Min(attempt++, Backoff.Length - 1)], ct).ConfigureAwait(false);
+            var delay = Backoff[Math.Min(attempt++, Backoff.Length - 1)];
+            try
+            {
+                await _retryWake.WaitAsync(delay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task PingLoopAsync(ClientWebSocket ws, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(PingInterval, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_ws, ws))
+            {
+                return;
+            }
+
+            await SendCommandAsync(new JsonObject { ["type"] = "ping" }, ct, PingTimeout).ConfigureAwait(false);
         }
     }
 
@@ -245,7 +328,11 @@ internal sealed class HaConnection : IAsyncDisposable
 
             var root = doc.RootElement;
             var type = root.GetProperty("type").GetString();
-            if (type == "result" && root.TryGetProperty("id", out var idEl) && _pending.TryGetValue(idEl.GetInt32(), out var tcs))
+            if (type == "pong" && root.TryGetProperty("id", out var pongId) && _pending.TryGetValue(pongId.GetInt32(), out var pongTcs))
+            {
+                pongTcs.TrySetResult(default);
+            }
+            else if (type == "result" && root.TryGetProperty("id", out var idEl) && _pending.TryGetValue(idEl.GetInt32(), out var tcs))
             {
                 if (root.GetProperty("success").GetBoolean())
                 {

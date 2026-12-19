@@ -315,6 +315,43 @@ internal sealed class Home
         return TrayOptions.None;
     }
 
+    /// <summary>从实体注册表提取 platform，并与 get_config 返回的已加载 components 取交集。</summary>
+    public static List<string> FilterLoadedPlatforms(JsonElement config, JsonElement entities)
+    {
+        var all = entities.ValueKind == JsonValueKind.Array
+            ? entities.EnumerateArray()
+                .Select(e => J.Str(e, "platform"))
+                .Where(p => !string.IsNullOrEmpty(p))
+                .Select(p => p!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList()
+            : [];
+        if (all.Count == 0 || config.ValueKind != JsonValueKind.Object
+            || !config.TryGetProperty("components", out var comps) || comps.ValueKind != JsonValueKind.Array)
+        {
+            return all;
+        }
+
+        var loaded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in comps.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } comp)
+            {
+                continue;
+            }
+
+            loaded.Add(comp);
+            var dot = comp.IndexOf('.');
+            if (dot > 0 && dot + 1 < comp.Length)
+            {
+                loaded.Add(comp[..dot]);
+                loaded.Add(comp[(dot + 1)..]);
+            }
+        }
+
+        return [.. all.Where(loaded.Contains)];
+    }
+
     /// <summary>注册表 options.sensor 里用户设的 display_precision，没有就用集成建议的 suggested_display_precision。</summary>
     private static int? DisplayPrecisionOf(JsonElement r)
     {

@@ -16,19 +16,16 @@ namespace HaTray;
 /// </summary>
 public partial class App : Application
 {
-    private const int MenuOpen = 1, MenuBrowser = 2, MenuSettings = 3, MenuStartup = 4, MenuReminders = 5, MenuAbout = 6, MenuExit = 9;
-
     private readonly bool _demo = Environment.GetCommandLineArgs().Contains("--demo");
     private readonly Home _home = new();
     private AppInstance? _instance;
     private DesktopNotifications? _notifications;
     private ReminderService? _reminders;
-    private RemindersWindow? _remindersWindow;
     private Settings _settings = new();
     private TrayIcon? _tray;
+    private TrayMenuWindow? _trayMenu;
     private FlyoutWindow? _flyout;
     private SettingsWindow? _settingsWindow;
-    private AboutWindow? _aboutWindow;
     private IHomeBackend? _backend;
 
     public App()
@@ -69,11 +66,11 @@ public partial class App : Application
         _notifications.Register();
 
         _flyout = new FlyoutWindow(_settings, _home);
-        _flyout.SettingsRequested += OpenSettings;
+        _flyout.SettingsRequested += () => OpenSettings(SettingsTab.Connection);
         _flyout.RemindersRequested += OpenReminders;
         _flyout.RemindersPageRequested += OpenRemindersPage;
         _flyout.ReminderDebug = () => new { error = _reminders?.Error, triggered = _reminders?.Triggered, recent = _reminders?.Recent,
-            notificationId = _notifications.LastId, window = _remindersWindow?.DebugReport };
+            notificationId = _notifications.LastId, window = _settingsWindow?.NotificationDebugReport };
         _flyout.TestReminder = () => _reminders?.Test() == true;
         _flyout.NotificationTarget = entity => _demo && (_notifications?.Show("HA Tray", entity, ReminderService.ServerKey("demo"), entity, "target") ?? false);
         _flyout.Prime();
@@ -82,23 +79,28 @@ public partial class App : Application
             _flyout.EnableDebug();
         }
 
+        _trayMenu = new TrayMenuWindow();
+        _trayMenu.Prime();
+
         _tray = new TrayIcon("HA Tray");
-        _tray.Invoked += () => _flyout.Toggle(_tray.GetRect());
+        _tray.Invoked += () =>
+        {
+            _trayMenu.HideMenu();
+            _flyout.Toggle(_tray.GetRect());
+        };
         _tray.ContextMenuRequested += ShowTrayMenu;
 
         _ = ConnectAsync();
         HandleActivation(AppInstance.GetCurrent().GetActivatedEventArgs());
         if (!_demo && !_settings.IsConfigured)
         {
-            OpenSettings();
+            OpenSettings(SettingsTab.Connection);
         }
     }
 
     /// <summary>按当前设置换一个后端：演示数据，或连 HA。</summary>
     private async Task ConnectAsync()
     {
-        _remindersWindow?.Close();
-        _remindersWindow = null;
         _reminders?.Dispose();
         _reminders = null;
         var old = _backend;
@@ -106,7 +108,14 @@ public partial class App : Application
         _flyout!.SetBackend(null);
         if (old is not null)
         {
-            await old.DisposeAsync();
+            old.StatusChanged -= UpdateTrayTooltip;
+            try
+            {
+                await old.DisposeAsync();
+            }
+            catch (Exception)
+            {
+            }
         }
 
         var ui = DispatcherQueue.GetForCurrentThread();
@@ -116,9 +125,32 @@ public partial class App : Application
                 ? new HaSession(_home, ui, new Uri(_settings.Url), token)
                 : null;
         _backend = backend;
+        if (backend is not null)
+        {
+            backend.StatusChanged += UpdateTrayTooltip;
+        }
+
         _reminders = new ReminderService(_home, _settings, _notifications!, ui, _demo);
         _flyout.SetBackend(backend);
+        UpdateTrayTooltip();
         backend?.Start();
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_tray is null)
+        {
+            return;
+        }
+
+        var text = _backend?.Status switch
+        {
+            null or ConnectionStatus.Connected => "HA Tray",
+            ConnectionStatus.AuthFailed => L.T("HA Tray · 令牌失效", "HA Tray · Invalid token"),
+            ConnectionStatus.Disconnected => L.T("HA Tray · 正在重连…", "HA Tray · Reconnecting…"),
+            _ => L.T("HA Tray · 正在连接…", "HA Tray · Connecting…"),
+        };
+        _tray.SetTooltip(text);
     }
 
     private void HandleActivation(AppActivationArguments args)
@@ -156,36 +188,43 @@ public partial class App : Application
 
     private void OpenReminders(Entity? entity)
     {
-        if (_reminders is null) return;
-        if (_remindersWindow is null)
+        var w = EnsureSettingsWindow(SettingsTab.Notifications);
+        if (entity is not null)
         {
-            _remindersWindow = new RemindersWindow(_settings, _home, () => _backend, _reminders);
-            _remindersWindow.Closed += (_, _) => _remindersWindow = null;
+            w.OpenNotificationEntity(entity);
         }
-        if (entity is not null) _remindersWindow.Select(entity);
-        _remindersWindow.Activate();
+        else
+        {
+            w.SelectTab(SettingsTab.Notifications);
+        }
+
+        w.Activate();
     }
 
     private void OpenRemindersPage(string page)
     {
-        OpenReminders(null);
-        if (_remindersWindow is null) return;
-        if (page == "source") _remindersWindow.ShowSourcePage();
-        else _remindersWindow.ShowListPage();
+        var w = EnsureSettingsWindow(SettingsTab.Notifications);
+        w.ShowNotificationsPage(page);
+        w.Activate();
     }
 
-    private void OpenSettings()
+    private void OpenSettings(SettingsTab tab = SettingsTab.General)
+    {
+        var w = EnsureSettingsWindow(tab);
+        w.SelectTab(tab);
+        w.Activate();
+    }
+
+    private SettingsWindow EnsureSettingsWindow(SettingsTab initialTab)
     {
         if (_settingsWindow is not null)
         {
-            _settingsWindow.Activate();
-            return;
+            return _settingsWindow;
         }
 
-        _settingsWindow = new SettingsWindow(_settings);
-        _settingsWindow.Saved += reconnect =>
+        _settingsWindow = new SettingsWindow(_settings, _home, () => _backend, () => _reminders, initialTab);
+        _settingsWindow.SettingsChanged += reconnect =>
         {
-            // 语言马上生效：先按设置定下来，重连后「自动」再按 HA 的语言定一次。
             L.Init(_settings.Language);
             _flyout!.ApplySettings();
             if (reconnect)
@@ -194,69 +233,60 @@ public partial class App : Application
             }
         };
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-        _settingsWindow.Activate();
+        return _settingsWindow;
     }
 
     private void ShowTrayMenu(int x, int y)
     {
-        var cmd = _tray!.ShowMenu(x, y,
+        _flyout?.HideFlyout();
+        var hasUrl = Uri.TryCreate(_settings.Url, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+        _trayMenu?.Show(x, y, _tray?.GetRect(),
         [
-            (MenuOpen, L.T("打开面板", "Open panel"), false),
-            (MenuBrowser, L.T("打开 Home Assistant", "Open Home Assistant"), false),
-            (0, null, false),
-            (MenuReminders, L.T("提醒…", "Notifications…"), false),
-            (MenuSettings, L.T("设置…", "Settings…"), false),
-            (MenuStartup, L.T("开机时启动", "Start with Windows"), Settings.StartWithWindows),
-            (MenuAbout, L.T("关于 HA Tray", "About HA Tray"), false),
-            (0, null, false),
-            (MenuExit, L.T("退出", "Exit"), false),
+            new(L.T("打开面板", "Open panel"), "view-dashboard-outline", () => _flyout?.ShowFlyout(_tray?.GetRect())),
+            new(L.T("在网页打开", "Open in browser"), "open-in-new", () =>
+            {
+                if (uri is not null)
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                }
+            }, Enabled: hasUrl),
+            TrayMenuItem.Separator,
+            new(L.T("设置…", "Settings…"), "cog-outline", () => OpenSettings(SettingsTab.General)),
+            TrayMenuItem.Separator,
+            new(L.T("退出", "Exit"), "logout", Quit),
         ]);
-        switch (cmd)
-        {
-            case MenuOpen:
-                _flyout!.ShowFlyout(_tray.GetRect());
-                break;
-            case MenuBrowser when Uri.TryCreate(_settings.Url, UriKind.Absolute, out var uri):
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-                break;
-            case MenuReminders:
-                OpenReminders(null);
-                break;
-            case MenuSettings:
-                OpenSettings();
-                break;
-            case MenuStartup:
-                Settings.StartWithWindows = !Settings.StartWithWindows;
-                break;
-            case MenuAbout:
-                ShowAbout();
-                break;
-            case MenuExit:
-                Quit();
-                break;
-        }
-    }
-
-    private void ShowAbout()
-    {
-        if (_aboutWindow is null)
-        {
-            _aboutWindow = new AboutWindow();
-            _aboutWindow.Closed += (_, _) => _aboutWindow = null;
-        }
-
-        _aboutWindow.Activate();
     }
 
     private async void Quit()
     {
-        _remindersWindow?.Close();
-        _reminders?.Dispose();
-        if (_backend is not null) await _backend.DisposeAsync();
-        _notifications?.Dispose();
-        _tray?.Dispose();
-        _tray = null;
-        _instance?.UnregisterKey();
-        Exit();
+        try
+        {
+            _trayMenu?.Destroy();
+            _trayMenu = null;
+            _settingsWindow?.Close();
+            _settingsWindow = null;
+            _reminders?.Dispose();
+            if (_backend is { } b)
+            {
+                _backend = null;
+                b.StatusChanged -= UpdateTrayTooltip;
+                try
+                {
+                    await b.DisposeAsync();
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        finally
+        {
+            _notifications?.Dispose();
+            _tray?.Dispose();
+            _tray = null;
+            _instance?.UnregisterKey();
+            Exit();
+        }
     }
 }

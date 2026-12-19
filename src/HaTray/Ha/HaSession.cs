@@ -23,6 +23,9 @@ internal interface IHomeBackend : IAsyncDisposable
 
     void Start();
 
+    /// <summary>断线退避中时立即触发重连。</summary>
+    void Reconnect();
+
     Task CallServiceAsync(string domain, string service, string entityId, JsonObject? data = null);
 
     /// <summary>给实体加上或去掉某个标签（按名字；标签不存在时先建）。改完 HA 会推注册表更新，界面跟着变。</summary>
@@ -80,6 +83,8 @@ internal sealed class HaSession : IHomeBackend
     public event Action? StatusChanged;
 
     public void Start() => _conn.Start();
+
+    public void Reconnect() => _conn.Reconnect();
 
     public Task CallServiceAsync(string domain, string service, string entityId, JsonObject? data = null) =>
         _conn.CallServiceAsync(domain, service, entityId, data);
@@ -158,10 +163,21 @@ internal sealed class HaSession : IHomeBackend
         await Task.WhenAll(areas, floors, devices, entities, labels, services, trComponent, trEntity, iconsComponent, user).ConfigureAwait(false);
         var isAdmin = user.Result.TryGetProperty("is_admin", out var admin) && admin.ValueKind == JsonValueKind.True;
 
-        // 集成的图标规则按集成要：注册表里出现过的集成都要一份。
-        var platforms = new JsonArray([.. entities.Result.EnumerateArray()
-            .Select(e => J.Str(e, "platform")).Where(p => p is not null).Distinct().Select(p => (JsonNode)p!)]);
-        var iconsEntity = await Cmd("frontend/get_icons", new JsonObject { ["category"] = "entity", ["integration"] = platforms }).ConfigureAwait(false);
+        // 集成的图标规则按集成要：只请求当前已加载集成的图标（排除刚卸载或迁移但注册表尚未清干净的旧平台，如 hacs）。
+        var loadedPlatforms = Home.FilterLoadedPlatforms(config, entities.Result);
+        JsonElement? iconsEntity = null;
+        if (loadedPlatforms.Count > 0)
+        {
+            var platforms = new JsonArray([.. loadedPlatforms.Select(p => (JsonNode)p)]);
+            try
+            {
+                iconsEntity = await Cmd("frontend/get_icons", new JsonObject { ["category"] = "entity", ["integration"] = platforms }).ConfigureAwait(false);
+            }
+            catch (HaCommandException)
+            {
+                // 图标加载失败不阻断连接：实体仍会按默认/组件图标显示。
+            }
+        }
 
         var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _ui.TryEnqueue(() =>
@@ -178,7 +194,11 @@ internal sealed class HaSession : IHomeBackend
             _home.Translations.Add(trEntity.Result);
             _home.Icons.Clear();
             _home.Icons.AddComponent(iconsComponent.Result);
-            _home.Icons.AddEntity(iconsEntity);
+            if (iconsEntity is { } entityIcons)
+            {
+                _home.Icons.AddEntity(entityIcons);
+            }
+
             _home.ClearStates();
             IsAdmin = isAdmin;
             Ready = true;

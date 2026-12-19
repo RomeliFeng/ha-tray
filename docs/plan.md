@@ -18,5 +18,6 @@
 - `design.md` 4.1 表里有的类型还没用真设备试过：窗帘、门锁、播放器、扫地机、热水器、警报。演示数据里有样例。
 - 传感器 24 小时曲线（`design.md` 4.1 sensor 一行，第二期）。
 - 已发布 v0.1.0（2026-10-18）：https://github.com/RomeliFeng/ha-tray/releases/tag/v0.1.0，x64 和 ARM64 两个 zip。ARM64 包没在实机上试过。
-- v0.2.0：加提醒（面板里三页），托盘菜单加「关于」。
+- v0.2.0（2026-10-25）：提醒、关于窗口、512px PNG 图标。
+- v1.0.0（2026-12-19）：修复重连循环异常终止、退出卡死与已卸载集成图标报错，增加 WebSocket 心跳与断线立即重试；WinUI 3 亚克力托盘右键菜单；统一单窗口设置（合并通用、连接、通知、关于，同步暗色标题栏）；新增编译期 UI 检查。
 - 发版步骤：`dotnet publish src\HaTray -c Release -p:Platform=x64 -r win-x64 --self-contained false -p:DebugType=none -p:DebugSymbols=false -o dist\build-win-x64`（ARM64 同理），实测能启动，扫一遍发布文件里的个人资料，打成「HaTray 文件夹 + LICENSE」的 zip。`DebugType=none` 不能省：调试信息会把本机路径写进 exe。每次推送、发布前都先跑 `tools\check-privacy.ps1`，并先问用户。

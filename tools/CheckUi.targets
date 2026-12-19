@@ -1,0 +1,135 @@
+<Project>
+  <UsingTask TaskName="CheckTrayUiTask" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ProjectDir ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs">
+        <![CDATA[
+        var ok = true;
+
+        // 1. 右键菜单防裁切与简洁度检查
+        var menuFile = Path.Combine(ProjectDir, "TrayMenuWindow.cs");
+        var appFile = Path.Combine(ProjectDir, "App.xaml.cs");
+        if (File.Exists(menuFile) && File.Exists(appFile))
+        {
+            var menuSrc = File.ReadAllText(menuFile);
+            var appSrc = File.ReadAllText(appFile);
+
+            if (!menuSrc.Contains("label.Measure("))
+            {
+                Log.LogError("TRAYUI001", "TRAYUI001", null, menuFile, 0, 0, 0, 0,
+                    "TrayMenuWindow must measure TextBlock directly (label.Measure) to prevent clipped menu items in hidden windows.");
+                ok = false;
+            }
+
+            var maxMatch = Regex.Match(menuSrc, @"MaxMenuWidth\s*=\s*(\d+(?:\.\d+)?)");
+            var maxMenuWidth = maxMatch.Success ? double.Parse(maxMatch.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 220.0;
+
+            var showIdx = appSrc.IndexOf("ShowTrayMenu(", StringComparison.Ordinal);
+            if (showIdx >= 0)
+            {
+                var nextMethod = appSrc.IndexOf("\n    private ", showIdx + 10, StringComparison.Ordinal);
+                var slice = nextMethod > showIdx ? appSrc.Substring(showIdx, nextMethod - showIdx) : appSrc.Substring(showIdx);
+                var hasChecked = slice.Contains("Checked:");
+                var chrome = 12 + 20 + 16 + 10 + (hasChecked ? 26 : 0) + 10;
+
+                foreach (Match m in Regex.Matches(slice, @"L\.T\(\s*""([^""]*)""\s*,\s*""([^""]*)""\s*\)"))
+                {
+                    foreach (var text in new[] { m.Groups[1].Value, m.Groups[2].Value })
+                    {
+                        double w = 0;
+                        foreach (var ch in text)
+                        {
+                            w += ch > 0x2E80 ? 13.5 : (ch == '…' ? 10.5 : 7.8);
+                        }
+
+                        var needed = Math.Ceiling(w + chrome);
+                        if (needed > maxMenuWidth)
+                        {
+                            Log.LogError("TRAYUI001", "TRAYUI001", null, appFile, 0, 0, 0, 0,
+                                $"Tray menu item '{text}' needs ~{needed} DIP, exceeding MaxMenuWidth ({maxMenuWidth} DIP) and will clip.");
+                            ok = false;
+                        }
+                        else if (needed > 210)
+                        {
+                            Log.LogError("TRAYUI001", "TRAYUI001", null, appFile, 0, 0, 0, 0,
+                                $"Tray menu item '{text}' is too wide (~{needed} DIP > 210 DIP). Shorten the label instead of widening the whole menu.");
+                            ok = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 禁止用 BitmapImage 直接加载 .ico（WinUI 3 只取 16x16 首帧会发糊），并校验 PNG 资源存在
+        foreach (var cs in Directory.GetFiles(ProjectDir, "*.cs", SearchOption.AllDirectories))
+        {
+            if (cs.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) ||
+                cs.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            {
+                continue;
+            }
+
+            var lines = File.ReadAllLines(cs);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (line.Contains("BitmapImage") && line.Contains(".ico"))
+                {
+                    Log.LogError("TRAYUI002", "TRAYUI002", null, cs, i + 1, 1, i + 1, line.Length,
+                        "Do not load .ico into BitmapImage (WinUI decodes only the 16x16 first frame). Use a high-res .png asset instead.");
+                    ok = false;
+                }
+
+                foreach (Match pm in Regex.Matches(line, @"""Assets""\s*,\s*""([^""]+\.png)"""))
+                {
+                    var asset = Path.Combine(ProjectDir, "Assets", pm.Groups[1].Value);
+                    if (!File.Exists(asset))
+                    {
+                        Log.LogError("TRAYUI002", "TRAYUI002", null, cs, i + 1, 1, i + 1, line.Length,
+                            $"Referenced PNG asset does not exist: Assets/{pm.Groups[1].Value}");
+                        ok = false;
+                    }
+                }
+
+                // 3. 校验 L.T("...", "...") 静态字面量非空
+                foreach (Match lm in Regex.Matches(line, @"L\.T\(\s*""([^""]*)""\s*,\s*""([^""]*)""\s*\)"))
+                {
+                    if (string.IsNullOrWhiteSpace(lm.Groups[1].Value) || string.IsNullOrWhiteSpace(lm.Groups[2].Value))
+                    {
+                        Log.LogError("TRAYUI003", "TRAYUI003", null, cs, i + 1, 1, i + 1, line.Length,
+                            "Empty localized string in L.T(zh, en).");
+                        ok = false;
+                    }
+                }
+            }
+        }
+
+        // 4. 校验设置窗口已配置系统深浅色标题栏同步
+        var settingsFile = Path.Combine(ProjectDir, "SettingsWindow.xaml.cs");
+        if (File.Exists(settingsFile))
+        {
+            var s = File.ReadAllText(settingsFile);
+            if (!s.Contains("DWMWA_USE_IMMERSIVE_DARK_MODE") || !s.Contains("PreferredTheme"))
+            {
+                Log.LogError("TRAYUI004", "TRAYUI004", null, settingsFile, 0, 0, 0, 0,
+                    "SettingsWindow must sync dark title bar via DWMWA_USE_IMMERSIVE_DARK_MODE and AppWindow.TitleBar.PreferredTheme.");
+                ok = false;
+            }
+        }
+
+        return ok;
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="CheckTrayUi" BeforeTargets="CoreCompile">
+    <CheckTrayUiTask ProjectDir="$(MSBuildProjectDirectory)" />
+  </Target>
+</Project>

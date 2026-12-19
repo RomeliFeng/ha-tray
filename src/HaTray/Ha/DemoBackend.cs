@@ -27,6 +27,10 @@ internal sealed class DemoBackend(Home home, DispatcherQueue ui, string labelNam
 
     public event Action? StatusChanged;
 
+    public void Reconnect()
+    {
+    }
+
     /// <summary>改假注册表里的标签，再像 HA 一样推一次注册表更新。</summary>
     public Task SetLabelAsync(string entityId, string labelName, bool on)
     {

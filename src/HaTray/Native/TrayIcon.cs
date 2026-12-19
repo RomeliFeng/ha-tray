@@ -47,6 +47,12 @@ internal sealed class TrayIcon : IDisposable
 
     public void SetTooltip(string text)
     {
+        text = text.Length > 127 ? text[..127] : text;
+        if (text == _tooltip)
+        {
+            return;
+        }
+
         _tooltip = text;
         var nid = Data(NIF_TIP | NIF_SHOWTIP);
         Shell_NotifyIcon(NIM_MODIFY, ref nid);
@@ -57,30 +63,6 @@ internal sealed class TrayIcon : IDisposable
     {
         var id = new NOTIFYICONIDENTIFIER { cbSize = (uint)Marshal.SizeOf<NOTIFYICONIDENTIFIER>(), hWnd = _hwnd, uID = IconId };
         return Shell_NotifyIconGetRect(ref id, out var r) == 0 ? r : null;
-    }
-
-    /// <summary>弹 Win32 右键菜单，返回选中的命令 id，没选返回 0。</summary>
-    public int ShowMenu(int x, int y, IEnumerable<(int Id, string? Text, bool Checked)> items)
-    {
-        var menu = CreatePopupMenu();
-        foreach (var (id, text, isChecked) in items)
-        {
-            if (text is null)
-            {
-                AppendMenu(menu, MF_SEPARATOR, 0, null);
-            }
-            else
-            {
-                AppendMenu(menu, MF_STRING | (isChecked ? MF_CHECKED : 0), (nuint)id, text);
-            }
-        }
-
-        // 不先把自己的窗口切到前台，点菜单外面时菜单不会消失。
-        SetForegroundWindow(_hwnd);
-        var cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, x, y, _hwnd, 0);
-        PostMessage(_hwnd, WM_NULL, 0, 0);
-        DestroyMenu(menu);
-        return (int)cmd;
     }
 
     public void Dispose()

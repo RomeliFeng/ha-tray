@@ -3,36 +3,72 @@
     x:Class="HaTray.SettingsWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid Padding="24,20,24,20" RowSpacing="16">
+    <Grid x:Name="Root">
+        <Grid.Resources>
+            <Style TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI" />
+            </Style>
+            <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI" />
+            </Style>
+            <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI" />
+            </Style>
+            <Style TargetType="PasswordBox" BasedOn="{StaticResource DefaultPasswordBoxStyle}">
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI" />
+            </Style>
+            <Style TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI" />
+            </Style>
+        </Grid.Resources>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="38" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock x:Name="TitleText" Style="{StaticResource SubtitleTextBlockStyle}" />
-        <ScrollViewer Grid.Row="1" Margin="0,0,-12,0" Padding="0,0,12,0">
-            <StackPanel Spacing="16">
-                <TextBox x:Name="UrlBox" PlaceholderText="http://homeassistant.local:8123" />
-                <StackPanel Spacing="6">
-                    <PasswordBox x:Name="TokenBox" />
-                    <TextBlock x:Name="TokenHelp" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                </StackPanel>
-                <TextBox x:Name="LabelBox" />
-                <ComboBox x:Name="LanguageBox" MinWidth="200" />
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <NumberBox x:Name="WidthBox" Minimum="300" Maximum="1200" SmallChange="20" SpinButtonPlacementMode="Inline" MinWidth="150" />
-                    <NumberBox x:Name="HeightBox" Minimum="300" Maximum="1600" SmallChange="20" SpinButtonPlacementMode="Inline" MinWidth="150" />
-                </StackPanel>
-                <ToggleSwitch x:Name="StartupSwitch" />
+        <!-- 自定义一体化标题栏（支持拖拽，配合 Mica 与系统深浅色无缝融合） -->
+        <Grid x:Name="AppTitleBar" Background="Transparent" Padding="14,0,140,0">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Image x:Name="TitleBarIcon" Width="16" Height="16" />
+                <TextBlock Text="HA Tray" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
-        </ScrollViewer>
-        <TextBlock x:Name="ErrorText" Grid.Row="2" Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" />
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-            <ProgressRing x:Name="Busy" Width="20" Height="20" IsActive="False" />
-            <Button x:Name="SaveButton" Style="{StaticResource AccentButtonStyle}" MinWidth="96" Click="SaveButton_Click" />
-            <Button x:Name="CancelButton" MinWidth="96" Click="CancelButton_Click" />
-        </StackPanel>
+        </Grid>
+
+        <!-- 左导航 + 右内容 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="196" />
+                <ColumnDefinition Width="1" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Padding="0,8,0,16">
+                <TextBlock
+                    x:Name="NavTitle"
+                    FontSize="20"
+                    FontWeight="SemiBold"
+                    Margin="20,4,16,14" />
+                <StackPanel x:Name="NavList" Spacing="4" Padding="10,0,10,0" />
+            </StackPanel>
+
+            <Rectangle Grid.Column="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Stretch" />
+
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ScrollViewer x:Name="PageScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ContentPresenter x:Name="PageHost" />
+                </ScrollViewer>
+                <TextBlock
+                    x:Name="FooterStatus"
+                    Grid.Row="1"
+                    FontSize="12"
+                    Margin="32,0,32,14"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+            </Grid>
+        </Grid>
     </Grid>
 </Window>

@@ -1058,7 +1058,7 @@ internal sealed partial class PanelView(Home home, Presenter pr, Controller ctl,
     public void BuildDetail(StackPanel body, Entity e, Room? room)
     {
         body.Children.Add(Live(e.Domain == "climate" && room is not null && RoomTemperature(room) is { } t ? [e.EntityId, t.EntityId] : [e.EntityId], () => Detail(e, room)));
-        var reminder = _k.PlainButton(L.T("提醒", "Notifications") + " · " + RemindersWindow.Summary(e), "bell-outline", () => edits.OpenReminders(e), 32);
+        var reminder = _k.PlainButton(L.T("提醒", "Notifications") + " · " + SettingsWindow.ReminderSummary(e), "bell-outline", () => edits.OpenReminders(e), 32);
         reminder.Margin = new Thickness(0, 12, 0, 0);
         body.Children.Add(reminder);
     }

@@ -83,6 +83,20 @@ Check("初始快照后的变化不再标记为初始", !home.IsInitialSnapshot &
 home.ClearStates();
 Check("断线后等待新的初始快照", !home.HasSnapshot && !registered.HasState);
 
+using (var cfg = JsonDocument.Parse("""{"components":["wled","sensor.modbus","marketplace"]}"""))
+using (var ents = JsonDocument.Parse("""[{"platform":"wled"},{"platform":"hacs"},{"platform":"modbus"},{"platform":"wled"}]"""))
+{
+    var filteredPlatforms = Home.FilterLoadedPlatforms(cfg.RootElement, ents.RootElement);
+    Check("图标平台过滤剔除未加载集成并支持子平台", filteredPlatforms is ["wled", "modbus"]);
+}
+
+using (var cfgNoComp = JsonDocument.Parse("""{"language":"zh-Hans"}"""))
+using (var ents = JsonDocument.Parse("""[{"platform":"wled"},{"platform":"custom"}]"""))
+{
+    var fallbackPlatforms = Home.FilterLoadedPlatforms(cfgNoComp.RootElement, ents.RootElement);
+    Check("缺少 components 时保留原平台列表", fallbackPlatforms is ["wled", "custom"]);
+}
+
 return failures == 0 ? 0 : 1;
 
 static Entity Event(string state, string? type)
